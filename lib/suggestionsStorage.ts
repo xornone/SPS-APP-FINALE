@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { createPublicClient } from "./supabase/publicClient";
+import { createAdminClient } from "./supabase/admin";
 
 export interface Suggestion {
   id: string;
@@ -52,7 +52,8 @@ function writeAllToFile(suggestions: Suggestion[]): void {
 export async function getAllSuggestions(): Promise<Suggestion[]> {
   // 1. Essayer Supabase si la table est créée
   try {
-    const supabase = createPublicClient();
+    // Clé service role : la table suggestions est fermée à la clé publique (migration 0018).
+    const supabase = createAdminClient();
     const { data, error } = await supabase
       .from("suggestions")
       .select("*")
@@ -90,7 +91,8 @@ export async function addSuggestion(params: {
 
   // 1. Essayer d'insérer dans Supabase
   try {
-    const supabase = createPublicClient();
+    // Clé service role : la table suggestions est fermée à la clé publique (migration 0018).
+    const supabase = createAdminClient();
     const { data, error } = await supabase
       .from("suggestions")
       .insert(newSuggestion)
@@ -115,7 +117,8 @@ export async function addSuggestion(params: {
 export async function toggleSuggestionStatus(id: string): Promise<Suggestion | null> {
   // 1. Essayer Supabase
   try {
-    const supabase = createPublicClient();
+    // Clé service role : la table suggestions est fermée à la clé publique (migration 0018).
+    const supabase = createAdminClient();
     const { data: current, error: getErr } = await supabase
       .from("suggestions")
       .select("status")
@@ -153,7 +156,8 @@ export async function toggleSuggestionStatus(id: string): Promise<Suggestion | n
 export async function removeSuggestion(id: string): Promise<boolean> {
   // 1. Essayer Supabase
   try {
-    const supabase = createPublicClient();
+    // Clé service role : la table suggestions est fermée à la clé publique (migration 0018).
+    const supabase = createAdminClient();
     const { error } = await supabase.from("suggestions").delete().eq("id", id);
     if (!error) return true;
   } catch {

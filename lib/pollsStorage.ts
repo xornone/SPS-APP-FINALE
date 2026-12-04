@@ -140,7 +140,10 @@ export async function getAllPolls(
 ): Promise<Poll[]> {
   // 1. Essayer via Supabase
   try {
-    const supabase = createPublicClient();
+    // Clé service role : poll_votes (noms + jetons de vote) n'est plus lisible
+    // avec la clé publique (voir migration 0018).
+    const supabase = getDbClient();
+    if (!supabase) throw new Error("Supabase non configuré");
     const { data: dbPolls, error: pollError } = await supabase
       .from("polls")
       .select("*")

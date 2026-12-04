@@ -101,9 +101,12 @@ export const SPS_MEMBER_STRAVA_MAPPINGS: Record<string, { id: string; stravaName
   "Lou Serrig": { id: "167885991", stravaName: "Lou Serrig" },
 };
 
-// Liste ordonnée des tokens de session Strava (Principal + Backups automatiques)
+// Liste ordonnée des cookies de session Strava (Principal + Backups automatiques).
+// Lus UNIQUEMENT depuis les variables d'environnement (Vercel > Settings >
+// Environment Variables, et .env.local en local) : ne jamais les écrire en dur
+// ici, le dépôt GitHub est public.
 export const STRAVA_SESSION_CANDIDATES: { label: string; token: string }[] = [
-  { label: "Principal", token: process.env.STRAVA_SESSION || "s2cpdjqaerpj4o880jq7697femp65p0u" },
-  { label: "Backup 1", token: "mscphl7t9e71csf54e0j4hs1m9o746lr" },
-  { label: "Backup 2", token: "ftd0ec1r3n6vht0ippj2vnr48e9oplnp" },
-];
+  { label: "Principal", token: process.env.STRAVA_SESSION || "" },
+  { label: "Backup 1", token: process.env.STRAVA_SESSION_BACKUP_1 || "" },
+  { label: "Backup 2", token: process.env.STRAVA_SESSION_BACKUP_2 || "" },
+].filter((c) => c.token);

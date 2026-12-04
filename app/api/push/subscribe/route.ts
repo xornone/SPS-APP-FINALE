@@ -22,20 +22,17 @@ export async function POST(request: Request) {
     }
 
     // Verifier si l'utilisateur envoyant la requete possede une session admin valide
+    // Toujours verifie aupres de Supabase Auth — jamais d'apres un en-tete
+    // de la requete, qu'un visiteur pourrait forger.
     let isAdmin = false;
-    const headerUserId = request.headers.get("x-user-id");
-    if (headerUserId) {
-      isAdmin = true;
-    } else {
-      try {
-        const supabase = createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-        isAdmin = !!user;
-      } catch {
-        // Ignorer si contexte non authentifie
-      }
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      isAdmin = !!user;
+    } catch {
+      // Contexte non authentifie
     }
 
     const admin = createAdminClient();

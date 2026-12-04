@@ -3,6 +3,12 @@ import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
+  // x-user-id / x-user-email sont poses UNIQUEMENT ici, apres verification de
+  // la session. On retire toute valeur envoyee par le navigateur : sinon un
+  // visiteur pourrait se faire passer pour un admin en forgeant l'en-tete.
+  const sanitizedHeaders = new Headers(request.headers);
+  sanitizedHeaders.delete("x-user-id");
+  sanitizedHeaders.delete("x-user-email");
   // /admin exige une session en permanence.
   const isProtected = path.startsWith("/admin");
   const isLogin = path === "/login";
@@ -19,10 +25,10 @@ export async function middleware(request: NextRequest) {
   // etait jusqu'ici fait systematiquement meme pour un visiteur anonyme
   // sans session.
   if (!isProtected && !isLogin && !isApi) {
-    return NextResponse.next();
+    return NextResponse.next({ request: { headers: sanitizedHeaders } });
   }
 
-  let response = NextResponse.next({ request: { headers: request.headers } });
+  let response = NextResponse.next({ request: { headers: sanitizedHeaders } });
 
   // getAll/setAll (plutot que l'ancienne API get/set/remove) : le
   // rafraichissement d'une session ecrit parfois plusieurs cookies en un
@@ -41,7 +47,7 @@ export async function middleware(request: NextRequest) {
         },
         setAll(cookiesToSet: { name: string; value: string; options: CookieOptions }[]) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request: { headers: request.headers } });
+          response = NextResponse.next({ request: { headers: sanitizedHeaders } });
           cookiesToSet.forEach(({ name, value, options }) => response.cookies.set(name, value, options));
         },
       },
@@ -66,7 +72,7 @@ export async function middleware(request: NextRequest) {
   }
 
   if (user) {
-    const requestHeaders = new Headers(request.headers);
+    const requestHeaders = new Headers(sanitizedHeaders);
     requestHeaders.set("x-user-id", user.id);
     if (user.email) requestHeaders.set("x-user-email", user.email);
     const finalResponse = NextResponse.next({ request: { headers: requestHeaders } });

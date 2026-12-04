@@ -11,11 +11,16 @@ import { createClient } from "@supabase/supabase-js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
 
+// Cookies lus depuis l'environnement (ex : node --env-file=.env.local scripts/fetchStravaClubStats.mjs)
 const STRAVA_SESSION_CANDIDATES = [
-  { label: "Principal", token: process.env.STRAVA_SESSION || "s2cpdjqaerpj4o880jq7697femp65p0u" },
-  { label: "Backup 1", token: "mscphl7t9e71csf54e0j4hs1m9o746lr" },
-  { label: "Backup 2", token: "ftd0ec1r3n6vht0ippj2vnr48e9oplnp" },
-];
+  { label: "Principal", token: process.env.STRAVA_SESSION || "" },
+  { label: "Backup 1", token: process.env.STRAVA_SESSION_BACKUP_1 || "" },
+  { label: "Backup 2", token: process.env.STRAVA_SESSION_BACKUP_2 || "" },
+].filter((c) => c.token);
+if (STRAVA_SESSION_CANDIDATES.length === 0) {
+  console.error("Aucun cookie Strava : définis STRAVA_SESSION (voir .env.local).");
+  process.exit(1);
+}
 
 let ACTIVE_COOKIE = STRAVA_SESSION_CANDIDATES[0].token;
 
