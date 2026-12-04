@@ -526,8 +526,9 @@ export async function syncAllMembersStravaStats(
     }
   }
 
-  // BATCH_SIZE = 5 : modéré et naturel (équivalent au pool de connexions simultanées de Chrome/Safari)
-  const BATCH_SIZE = 5;
+  // BATCH_SIZE = 8 : necessaire pour traiter les 99 membres (~20-25s) sous la limite de 60s de Vercel ;
+  // avec 5 et des pauses plus longues, la synchro depasse le timeout.
+  const BATCH_SIZE = 8;
 
   for (let i = 0; i < membersToSync.length; i += BATCH_SIZE) {
     const batch = membersToSync.slice(i, i + BATCH_SIZE);
@@ -553,7 +554,7 @@ export async function syncAllMembersStravaStats(
     if (onProgress) {
       onProgress(Math.min(i + BATCH_SIZE, membersToSync.length), membersToSync.length);
     }
-    const jitterMs = 120 + Math.floor(Math.random() * 120);
+    const jitterMs = 50 + Math.floor(Math.random() * 50);
     await new Promise((r) => setTimeout(r, jitterMs));
   }
 
