@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { sendPushToAdmins, sendPushToParticipants } from "@/lib/webpush";
+import { sendPushToAdmins, sendPushToNamedMembers, sendPushToParticipants } from "@/lib/webpush";
 
 const mockSendNotification = vi.fn();
 const mockDelete = vi.fn();
@@ -56,6 +56,33 @@ vi.mock("@/lib/supabase/admin", () => ({
               error: null,
             });
           },
+          not: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "sub-1",
+                  endpoint: "https://push.example.com/1",
+                  p256dh: "key1",
+                  auth: "auth1",
+                  participant_name: "Florian Sicard-Baux",
+                },
+                {
+                  id: "sub-2",
+                  endpoint: "https://push.example.com/2",
+                  p256dh: "key2",
+                  auth: "auth2",
+                  participant_name: "Thomas Trégaro",
+                },
+                {
+                  id: "sub-3",
+                  endpoint: "https://push.example.com/3",
+                  p256dh: "key3",
+                  auth: "auth3",
+                  participant_name: null,
+                },
+              ],
+              error: null,
+            }),
         });
       },
       delete: () => ({
@@ -106,5 +133,35 @@ describe("sendPushToAdmins", () => {
       },
       expect.stringContaining("Groupe Rouge demain")
     );
+  });
+
+  it("sendPushToNamedMembers targets only named subscribers and ignores anonymous ones", async () => {
+    const result = await sendPushToNamedMembers(["florian sicard baux"], {
+      title: "🧭 Tu es Groupe Leader !",
+      body: "Sortie Test",
+      url: "/rides/123",
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.count).toBe(1);
+    expect(mockSendNotification).toHaveBeenCalledTimes(1);
+    expect(mockSendNotification).toHaveBeenCalledWith(
+      {
+        endpoint: "https://push.example.com/1",
+        keys: { p256dh: "key1", auth: "auth1" },
+      },
+      expect.stringContaining("Tu es Groupe Leader")
+    );
+  });
+
+  it("sendPushToNamedMembers returns count 0 when no matching subscriber exists", async () => {
+    const result = await sendPushToNamedMembers(["Membre Inconnu"], {
+      title: "🧭 Tu es Groupe Leader !",
+      body: "Sortie Test",
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.count).toBe(0);
+    expect(mockSendNotification).not.toHaveBeenCalled();
   });
 });

@@ -3,6 +3,17 @@ import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/adminGuard";
 import { extractCaptainFromDescription, updateCaptainInDescription } from "@/lib/captain";
 import { logActivity } from "@/lib/activityLogger";
+import { isAdminName } from "@/lib/admins";
+import { isSameVoter } from "@/lib/voterCanonical";
+import { sendPushToNamedMembers } from "@/lib/webpush";
+
+function splitCaptainNames(raw?: string | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,;\/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
 
 export async function POST(request: Request, { params }: { params: { id: string } }) {
   try {
@@ -59,7 +70,28 @@ export async function POST(request: Request, { params }: { params: { id: string 
       request,
     });
 
-    // 4. Revalider les caches Next.js
+    // 4. Notifier les nouveaux groupe leaders non-admins (best-effort)
+    const previousNames = splitCaptainNames(previousCaptain);
+    const nextNames = splitCaptainNames(captainName);
+    const newlyAddedNonAdmins = nextNames.filter(
+      (name) =>
+        !isAdminName(name) &&
+        !previousNames.some((prev) => isSameVoter(prev, name))
+    );
+
+    let notifiedCount = 0;
+    if (newlyAddedNonAdmins.length > 0) {
+      const pushRes = await sendPushToNamedMembers(newlyAddedNonAdmins, {
+        title: "🧭 Tu es Groupe Leader !",
+        body: `Tu as été désigné(e) groupe leader sur la sortie « ${ride.title} ».`,
+        url: `/rides/${params.id}`,
+        type: "captain_assigned",
+        rideId: params.id,
+      });
+      notifiedCount = pushRes.count;
+    }
+
+    // 5. Revalider les caches Next.js
     revalidatePath(`/rides/${params.id}`);
     revalidatePath("/rides");
     revalidatePath("/");
@@ -68,6 +100,8 @@ export async function POST(request: Request, { params }: { params: { id: string 
       ok: true,
       captain: extractCaptainFromDescription(updatedDesc),
       description: updatedDesc,
+      notifiedTargets: newlyAddedNonAdmins,
+      notifiedCount,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || "Erreur serveur" }, { status: 500 });

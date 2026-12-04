@@ -84,7 +84,7 @@ import { SPS_MEMBER_STRAVA_MAPPINGS, STRAVA_SESSION_CANDIDATES } from "./stravaM
 let cachedWorkingCookie: string | null = null;
 
 export function getSessionCookie(): string {
-  return cachedWorkingCookie || STRAVA_SESSION_CANDIDATES[0].token;
+  return cachedWorkingCookie || STRAVA_SESSION_CANDIDATES[0]?.token || "";
 }
 
 /**
@@ -138,6 +138,7 @@ export async function checkAllStravaSessions(): Promise<{
   let firstConnectedToken: string | null = null;
 
   for (const candidate of STRAVA_SESSION_CANDIDATES) {
+    // Si une session précédente est déjà confirmée et qu'elle fonctionne, on la garde
     const status = await checkStravaSessionStatus(candidate.token);
     details.push({
       label: candidate.label,
@@ -148,6 +149,8 @@ export async function checkAllStravaSessions(): Promise<{
       firstConnectedToken = candidate.token;
       firstConnectedLabel = candidate.label;
       cachedWorkingCookie = candidate.token;
+      // On s'arrête dès que le token principal (ou le premier valide) fonctionne pour gagner du temps
+      break;
     }
   }
 
@@ -296,6 +299,7 @@ export async function fetchAthleteCalendarMonth(
           "User-Agent":
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         },
+        signal: AbortSignal.timeout(6000), // Timeout 6s pour éviter tout blocage réseau
       }
     );
 

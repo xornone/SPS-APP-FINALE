@@ -46,6 +46,7 @@ export function ParticipantsList({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState(false);
   const [captainPending, setCaptainPending] = useState<string | null>(null);
+  const [captainNotice, setCaptainNotice] = useState<string>("");
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
 
@@ -89,6 +90,7 @@ export function ParticipantsList({
     if (!window.confirm(confirmMsg)) return;
 
     setCaptainPending(name);
+    setCaptainNotice("");
     setError("");
 
     try {
@@ -101,6 +103,14 @@ export function ParticipantsList({
       if (!res.ok) {
         setError(data.error || "Impossible de désigner le leader.");
       } else {
+        if (!isCurrent && Array.isArray(data.notifiedTargets) && data.notifiedTargets.length > 0) {
+          const count = Number(data.notifiedCount || 0);
+          setCaptainNotice(
+            count > 0
+              ? `🔔 Notification envoyée à ${name} (${count} appareil${count > 1 ? "s" : ""}).`
+              : `🧭 ${name} désigné(e) leader (aucun appareil abonné aux notifications trouvé pour ce nom).`
+          );
+        }
         onCaptainChange?.(data.captain || null);
         router.refresh();
       }
@@ -171,6 +181,12 @@ export function ParticipantsList({
       {error && (
         <div className="border-b border-red-500/20 bg-red-500/10 px-4 py-2 text-xs text-red-600 dark:text-red-400">
           {error}
+        </div>
+      )}
+
+      {captainNotice && (
+        <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+          {captainNotice}
         </div>
       )}
 

@@ -166,3 +166,59 @@ export async function sendPushToParticipants(
   await sendPushToSubscribers(targetedSubs, payload);
   return { success: true, count: targetedSubs.length };
 }
+
+/**
+ * Envoie une notification push strictement ciblée aux appareils dont le
+ * `participant_name` est renseigné et correspond à l'un des noms fournis
+ * (via réconciliation canonique isSameVoter).
+ * Contrairement à `sendPushToParticipants`, les abonnements anonymes (sans nom)
+ * ne sont jamais ciblés.
+ */
+export async function sendPushToNamedMembers(
+  memberNames: string[],
+  payload: PushPayload
+): Promise<{ success: boolean; count: number }> {
+  try {
+    configureWebPush();
+  } catch (err) {
+    console.error("[push] configuration manquante :", err);
+    return { success: false, count: 0 };
+  }
+
+  const cleanNames = (memberNames || []).map((n) => n.trim()).filter(Boolean);
+  if (cleanNames.length === 0) {
+    return { success: true, count: 0 };
+  }
+
+  const admin = createAdminClient();
+  const { data: subs, error } = await admin
+    .from("push_subscriptions")
+    .select("id, endpoint, p256dh, auth, participant_name")
+    .not("participant_name", "is", null);
+
+  if (error) {
+    console.error("[push] impossible de lire les abonnements nominatifs :", error.message);
+    return { success: false, count: 0 };
+  }
+
+  const list = (subs || []) as Array<{
+    id: string;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    participant_name?: string | null;
+  }>;
+
+  const targetedSubs = list.filter(
+    (sub) =>
+      Boolean(sub.participant_name) &&
+      cleanNames.some((name) => isSameVoter(sub.participant_name!, name))
+  );
+
+  if (targetedSubs.length === 0) {
+    return { success: true, count: 0 };
+  }
+
+  await sendPushToSubscribers(targetedSubs, payload);
+  return { success: true, count: targetedSubs.length };
+}
