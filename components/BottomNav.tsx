@@ -206,9 +206,6 @@ export function BottomNav() {
                   size={18}
                   className={isNavigatingToThisTab ? "animate-pulse" : ""}
                 />
-                {isNavigatingToThisTab && (
-                  <span className="absolute top-1 right-2.5 h-1.5 w-1.5 rounded-full bg-white shadow-sm animate-ping" />
-                )}
               </span>
               <span
                 className={`text-[10px] tracking-tight whitespace-nowrap transition-colors duration-200 ${
