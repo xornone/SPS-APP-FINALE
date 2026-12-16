@@ -41,9 +41,18 @@ export async function fetchParticipationsForRide(
 }
 
 export async function fetchAllParticipations(supabase: SupabaseClient): Promise<Participation[]> {
-  const { data, error } = await supabase.from("ride_participants").select("*");
-  if (error) throw error;
-  return (data || []) as unknown as Participation[];
+  // PostgREST plafonne une réponse à 1000 lignes : lecture par pages.
+  const all: Participation[] = [];
+  for (;;) {
+    const { data, error } = await supabase
+      .from("ride_participants")
+      .select("*")
+      .order("id")
+      .range(all.length, all.length + 999);
+    if (error) throw error;
+    if (!data?.length) return all;
+    all.push(...(data as unknown as Participation[]));
+  }
 }
 
 // Lit la vue publique ride_comment_feed (jamais la table ride_comments

@@ -54,7 +54,7 @@ describe("Polls storage & privacy", () => {
     expect(vote3.ok).toBe(true);
 
     // 5. Test de confidentialité : Non-admin (public)
-    const publicPolls = await getAllPolls(false, "test_token_thomas", "Thomas Trégaro");
+    const publicPolls = await getAllPolls(false, "test_token_thomas");
     const testPollPublic = publicPolls.find((p) => p.id === poll.id);
     expect(testPollPublic).toBeDefined();
     expect(testPollPublic?.total_votes).toBe(3);
@@ -111,51 +111,57 @@ describe("Polls storage & privacy", () => {
     expect(p.total_voters).toBe(1);
     expect(p.options[0].votes_count).toBe(1);
 
-    // Deuxième vote : "Trégaro Thomas" (inversion nom prénom) avec un autre token
+    // Même personne (nom inversé ou sans accent), autre navigateur : refusé,
+    // sinon connaître un nom suffirait à remplacer ou effacer son vote.
+    for (const name of ["Trégaro Thomas", "Thomas Tregaro"]) {
+      for (const selected_option_ids of [[optLong], []]) {
+        await expect(
+          submitPollVote({ poll_id: poll.id, voter_name: name, voter_token: "token_browser_2", selected_option_ids })
+        ).rejects.toThrow(/existe déjà/);
+      }
+    }
+
+    // Le nom seul ne révèle pas le vote
+    p = (await getAllPolls(false, "token_browser_2")).find((item) => item.id === poll.id)!;
+    expect(p.user_voted_options).toEqual([]);
+    expect(p.user_voter_name).toBeNull();
+
+    // Même navigateur : modification autorisée
     await submitPollVote({
       poll_id: poll.id,
       voter_name: "Trégaro Thomas",
-      voter_token: "token_browser_2",
+      voter_token: "token_browser_1",
       selected_option_ids: [optLong],
     });
-
-    currentPolls = await getAllPolls(true);
-    p = currentPolls.find((item) => item.id === poll.id)!;
-    // Doit TOUJOURS avoir 1 seul votant unique !
+    p = (await getAllPolls(true)).find((item) => item.id === poll.id)!;
     expect(p.total_voters).toBe(1);
     expect(p.options[0].votes_count).toBe(0);
     expect(p.options[1].votes_count).toBe(1);
-    // Le nom affiché côté admin doit être normalisé sans doublon
-    expect(p.options[1].voters).toHaveLength(1);
     expect(p.options[1].voters![0].name).toBe("Thomas Trégaro");
 
-    // Troisième vote : "Thomas Tregaro" (sans accent)
+    // Un admin connecté peut refaire le vote d'un membre qui a changé de téléphone
     await submitPollVote({
       poll_id: poll.id,
       voter_name: "Thomas Tregaro",
       voter_token: "token_browser_3",
       selected_option_ids: [optCourt],
+      isAdmin: true,
     });
-
-    currentPolls = await getAllPolls(true);
-    p = currentPolls.find((item) => item.id === poll.id)!;
+    p = (await getAllPolls(true)).find((item) => item.id === poll.id)!;
     expect(p.total_voters).toBe(1);
     expect(p.options[0].votes_count).toBe(1);
     expect(p.options[1].votes_count).toBe(0);
 
-    // Suppression du vote par le votant avec son nom inversé
-    const delRes = await deletePollVote({
-      poll_id: poll.id,
-      voter_name: "Trégaro Thomas",
-    });
-    expect(delRes.ok).toBe(true);
+    // Suppression : le jeton d'un autre ne supprime rien, le bon jeton oui
+    await deletePollVote({ poll_id: poll.id, voter_token: "token_browser_2" });
+    p = (await getAllPolls(true)).find((item) => item.id === poll.id)!;
+    expect(p.total_voters).toBe(1);
 
-    currentPolls = await getAllPolls(true);
-    p = currentPolls.find((item) => item.id === poll.id)!;
+    const delRes = await deletePollVote({ poll_id: poll.id, voter_token: "token_browser_3" });
+    expect(delRes.ok).toBe(true);
+    p = (await getAllPolls(true)).find((item) => item.id === poll.id)!;
     expect(p.total_voters).toBe(0);
     expect(p.total_votes).toBe(0);
-    expect(p.options[0].votes_count).toBe(0);
-    expect(p.options[1].votes_count).toBe(0);
 
     // Nettoyage
     await deletePoll(poll.id);

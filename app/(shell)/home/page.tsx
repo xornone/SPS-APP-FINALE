@@ -8,7 +8,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { SuggestionButton } from "@/components/SuggestionButton";
 import { ActivePollBanner } from "@/components/ActivePollBanner";
 import { isPastDate } from "@/lib/format";
-import { fetchRideWeather, getRideCoordinates, type RideWeather } from "@/lib/weather";
+import { fetchRideWeather, getRideCoordinates, withTimeout, type RideWeather } from "@/lib/weather";
 
 // Page rendue à chaque requête (force-dynamic) pour garantir des données fraîches.
 export const dynamic = "force-dynamic";
@@ -62,17 +62,11 @@ export default async function HomePage() {
         if (!coords) return [ride.id, null] as const;
         const groups = (ride.ride_groups || []).map((g) => g.group_level);
 
-        const weatherPromise = fetchRideWeather(coords[0], coords[1], ride.ride_date, ride.ride_time, {
+        const w = await withTimeout(fetchRideWeather(coords[0], coords[1], ride.ride_date, ride.ride_time, {
           distanceKm: ride.distance_km,
           elevationGainM: ride.elevation_gain_m,
           groups,
-        });
-
-        const timeoutPromise = new Promise<null>((resolve) =>
-          setTimeout(() => resolve(null), 1500)
-        );
-
-        const w = await Promise.race([weatherPromise, timeoutPromise]);
+        }), 1500);
         return [ride.id, w] as const;
       } catch {
         return [ride.id, null] as const;

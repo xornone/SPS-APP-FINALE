@@ -634,3 +634,11 @@ export function fmtWeatherTempRange(weather?: RideWeather | null): string | null
   }
   return null;
 }
+
+/** Valeur de la promesse, ou null si elle échoue ou dépasse `ms`. */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    promise.catch(() => null),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
+  ]);
+}

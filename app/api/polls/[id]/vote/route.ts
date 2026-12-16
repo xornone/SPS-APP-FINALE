@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { submitPollVote, deletePollVote } from "@/lib/pollsStorage";
 import { logActivity } from "@/lib/activityLogger";
+import { checkIsAdminServer } from "@/lib/adminGuard";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +36,7 @@ export async function POST(
       voter_name: voterName,
       voter_token: voterToken,
       selected_option_ids: selectedOptionIds,
+      isAdmin: await checkIsAdminServer(),
     });
 
     // Journal d'activité SPS
@@ -74,17 +76,16 @@ export async function DELETE(
       return NextResponse.json({ error: "Sondage manquant." }, { status: 400 });
     }
 
-    if (!voterName && !voterToken) {
+    if (!voterToken) {
       return NextResponse.json(
-        { error: "Identifiant de vote manquant (nom ou jeton)." },
+        { error: "Jeton de vote manquant." },
         { status: 400 }
       );
     }
 
     const result = await deletePollVote({
       poll_id: pollId,
-      voter_name: voterName || undefined,
-      voter_token: voterToken || undefined,
+      voter_token: voterToken,
     });
 
     // Journal d'activité SPS

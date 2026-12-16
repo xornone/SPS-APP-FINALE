@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Icon } from "./Icons";
 import { Poll } from "@/lib/pollsStorage";
-import { getOrCreateVoterToken, getInitialVoterName, isPollVotedLocally } from "@/lib/pollClient";
+import { getOrCreateVoterToken, isPollVotedLocally } from "@/lib/pollClient";
 
 interface ActivePollBannerProps {
   initialPoll?: Poll | null;
@@ -33,10 +33,8 @@ export function ActivePollBanner({ initialPoll = null, initialPolls }: ActivePol
     async function checkPolls() {
       try {
         const token = getOrCreateVoterToken();
-        const voterName = getInitialVoterName();
         const params = new URLSearchParams();
         if (token) params.set("voter_token", token);
-        if (voterName) params.set("voter_name", voterName);
 
         const res = await fetch(`/api/polls?${params.toString()}`);
         if (!res.ok) return;

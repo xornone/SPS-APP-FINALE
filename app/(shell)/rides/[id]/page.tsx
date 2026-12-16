@@ -23,6 +23,7 @@ import {
   fetchRideWeather,
   formatDuration,
   getRideCoordinates,
+  withTimeout,
 } from "@/lib/weather";
 
 export const dynamic = "force-dynamic";
@@ -41,14 +42,17 @@ export default async function RideDetailPage({ params }: { params: { id: string 
   const groups = (ride.ride_groups || []).map((g) => g.group_level);
   const effectiveGroups = getRideEffectiveGroups(ride);
 
-  const weatherPromise = getRideCoordinates(ride.route_points, ride.place).then((coords) =>
-    coords
-      ? fetchRideWeather(coords[0], coords[1], ride.ride_date, ride.ride_time, {
-          distanceKm: ride.distance_km,
-          elevationGainM: ride.elevation_gain_m,
-          groups,
-        })
-      : null
+  const weatherPromise = withTimeout(
+    getRideCoordinates(ride.route_points, ride.place).then((coords) =>
+      coords
+        ? fetchRideWeather(coords[0], coords[1], ride.ride_date, ride.ride_time, {
+            distanceKm: ride.distance_km,
+            elevationGainM: ride.elevation_gain_m,
+            groups,
+          })
+        : null
+    ),
+    1500
   );
 
   const [participations, weather] = await Promise.all([

@@ -78,6 +78,20 @@ function getDbClient() {
   }
 }
 
+async function storeImage<T extends string | null | undefined>(image: T): Promise<T | string> {
+  const match = image?.match(/^data:image\/(jpeg|png|webp);base64,(.+)$/);
+  const db = match ? getDbClient() : null;
+  if (!match || !db) return image;
+  const file = `polls/${crypto.randomUUID()}.${match[1] === "jpeg" ? "jpg" : match[1]}`;
+  const bucket = db.storage.from("gpx");
+  const { error } = await bucket.upload(file, Buffer.from(match[2], "base64"), {
+    contentType: `image/${match[1]}`,
+    cacheControl: "31536000",
+  });
+  if (error) throw new Error(`La photo n'a pas pu être envoyée : ${error.message}`);
+  return bucket.getPublicUrl(file).data.publicUrl;
+}
+
 function getFilePath(): string {
   try {
     // Si process.cwd() n'est pas inscriptible (comme sur Vercel serverless EROFS), basculer sur /tmp
@@ -135,8 +149,7 @@ function writeLocalStore(data: LocalStoreData): void {
  */
 export async function getAllPolls(
   isAdmin: boolean = false,
-  voterToken?: string,
-  voterName?: string
+  voterToken?: string
 ): Promise<Poll[]> {
   // 1. Essayer via Supabase
   try {
@@ -165,7 +178,7 @@ export async function getAllPolls(
       const allVotes = (dbVotes || []) as RawPollVote[];
       const allOptions = dbOptions || [];
 
-      return assemblePolls(dbPolls, allOptions, allVotes, isAdmin, voterToken, voterName);
+      return assemblePolls(dbPolls, allOptions, allVotes, isAdmin, voterToken);
     }
   } catch {
     // Failover silencieux sur le fichier local
@@ -173,7 +186,7 @@ export async function getAllPolls(
 
   // 2. Fallback sur le fichier JSON local
   const store = readLocalStore();
-  return assemblePolls(store.polls, store.options, store.votes, isAdmin, voterToken, voterName);
+  return assemblePolls(store.polls, store.options, store.votes, isAdmin, voterToken);
 }
 
 function assemblePolls(
@@ -181,11 +194,8 @@ function assemblePolls(
   options: LocalStoreData["options"],
   votes: RawPollVote[],
   isAdmin: boolean,
-  voterToken?: string,
-  voterName?: string
+  voterToken?: string
 ): Poll[] {
-  const visitorCanonicalKey = voterName ? getCanonicalVoterKey(voterName) : null;
-
   return polls.map((p) => {
     const pollOptions = options
       .filter((o) => o.poll_id === p.id)
@@ -231,12 +241,10 @@ function assemblePolls(
     // Nombre réel de votants uniques
     const totalVoters = votesByVoter.size;
 
-    // Détecter les votes de l'utilisateur actuel
-    const userVotes = deduplicatedPollVotes.filter((v) => {
-      if (voterToken && v.voter_token === voterToken) return true;
-      if (visitorCanonicalKey && getCanonicalVoterKey(v.voter_name) === visitorCanonicalKey) return true;
-      return false;
-    });
+    // Par jeton uniquement : reconnaître par le nom révélerait le vote de n'importe qui.
+    const userVotes = deduplicatedPollVotes.filter(
+      (v) => Boolean(voterToken) && v.voter_token === voterToken
+    );
     const userVotedOptionIds = userVotes.map((v) => v.option_id);
     const currentUserName = userVotes.length > 0 ? getCanonicalDisplayName(userVotes[0].voter_name) : null;
 
@@ -327,7 +335,7 @@ export async function createPoll({
     id: pollId,
     question: question.trim(),
     description: description ? description.trim() : null,
-    image_url: image_url ? image_url.trim() : null,
+    image_url: image_url ? await storeImage(image_url.trim()) : null,
     allow_multiple: !!allow_multiple,
     is_closed: false,
     created_at: now,
@@ -400,20 +408,59 @@ export async function createPoll({
   };
 }
 
+type VoteRules = { is_closed: boolean; allow_multiple: boolean };
+
+function assertVoteAllowed(
+  poll: VoteRules,
+  optionIds: string[],
+  validOptionIds: string[],
+  sameNameVotes: { voter_token: string }[],
+  voterToken: string,
+  isAdmin: boolean
+) {
+  if (poll.is_closed) {
+    throw new Error("Ce sondage est clôturé, les votes ne sont plus acceptés.");
+  }
+  if (!poll.allow_multiple && optionIds.length > 1) {
+    throw new Error("Ce sondage n'autorise qu'un seul choix.");
+  }
+  if (optionIds.some((id) => !validOptionIds.includes(id))) {
+    throw new Error("Option de vote invalide.");
+  }
+  if (!isAdmin && sameNameVotes.some((v) => v.voter_token !== voterToken)) {
+    throw new Error(
+      "Un vote existe déjà à ce nom, depuis un autre appareil. Pour le modifier, utilise cet appareil ou demande à un admin."
+    );
+  }
+}
+
+async function getVoteRules(db: NonNullable<ReturnType<typeof getDbClient>>, poll_id: string): Promise<VoteRules> {
+  const { data, error } = await db
+    .from("polls")
+    .select("is_closed, allow_multiple")
+    .eq("id", poll_id)
+    .maybeSingle();
+  if (error) throw new Error("Impossible de vérifier le sondage, réessaie dans un instant.");
+  if (!data) throw new Error("Sondage introuvable.");
+  return data as VoteRules;
+}
+
 /**
  * Enregistre ou met à jour le vote d'un membre (prénom + nom, sans compte).
- * Unicité stricte : réconcilie les alias, inversions prénom/nom, accents, etc.
+ * Seul le jeton du navigateur qui a voté (ou un admin) peut modifier un vote existant.
  */
 export async function submitPollVote({
   poll_id,
   voter_name,
   voter_token,
   selected_option_ids,
+  isAdmin = false,
 }: {
   poll_id: string;
   voter_name: string;
   voter_token: string;
   selected_option_ids: string[];
+  isAdmin?: boolean;
 }): Promise<{ ok: boolean; message: string }> {
   const cleanName = voter_name.trim().replace(/\s+/g, " ");
   if (!cleanName || cleanName.split(" ").length < 2) {
@@ -425,155 +472,110 @@ export async function submitPollVote({
   }
 
   const canonicalKey = getCanonicalVoterKey(cleanName);
-  const displayName = getCanonicalDisplayName(cleanName);
+  const sameName = (v: { voter_name: string }) => getCanonicalVoterKey(v.voter_name) === canonicalKey;
+  const optionIds = [...new Set(selected_option_ids)];
+  const now = new Date().toISOString();
+  const rows = optionIds.map((option_id) => ({
+    poll_id,
+    option_id,
+    voter_name: getCanonicalDisplayName(cleanName),
+    voter_token,
+    created_at: now,
+  }));
+  const ok = { ok: true, message: "Vote enregistré avec succès !" };
 
-  // Vérifier le sondage
+  const db = getDbClient();
+  if (db) {
+    const failed = "Ton vote n'a pas pu être enregistré, réessaie dans un instant.";
+    const [poll, options, votes] = await Promise.all([
+      getVoteRules(db, poll_id),
+      db.from("poll_options").select("id").eq("poll_id", poll_id),
+      db.from("poll_votes").select("id, voter_name, voter_token").eq("poll_id", poll_id),
+    ]);
+    if (options.error || votes.error) throw new Error(failed);
+    const existing = (votes.data || []) as { id: string; voter_name: string; voter_token: string }[];
+    assertVoteAllowed(
+      poll,
+      optionIds,
+      (options.data || []).map((o) => o.id),
+      existing.filter(sameName),
+      voter_token,
+      isAdmin
+    );
+
+    // On écrit avant d'effacer : si l'écriture échoue, l'ancien vote reste en place.
+    let keptIds: string[] = [];
+    if (rows.length > 0) {
+      const { data, error } = await db
+        .from("poll_votes")
+        .upsert(rows, { onConflict: "poll_id,voter_token,option_id" })
+        .select("id");
+      if (error) throw new Error(failed);
+      keptIds = (data || []).map((v) => v.id);
+    }
+    const staleIds = existing
+      .filter((v) => (v.voter_token === voter_token || sameName(v)) && !keptIds.includes(v.id))
+      .map((v) => v.id);
+    if (staleIds.length > 0) {
+      const { error } = await db.from("poll_votes").delete().in("id", staleIds);
+      if (error) throw new Error(failed);
+    }
+    return ok;
+  }
+
+  // Sans Supabase (dev local, tests) : fichier JSON.
   const store = readLocalStore();
   const poll = store.polls.find((p) => p.id === poll_id);
-  if (poll && poll.is_closed) {
-    throw new Error("Ce sondage est clôturé, les votes ne sont plus acceptés.");
-  }
-
-  if (poll && !poll.allow_multiple && selected_option_ids.length > 1) {
-    throw new Error("Ce sondage n'autorise qu'un seul choix.");
-  }
-
-  const now = new Date().toISOString();
-
-  // 1. Essayer Supabase
-  try {
-    const db = getDbClient();
-    if (db) {
-      // Récupérer les votes existants pour ce sondage et supprimer tout vote antérieur
-      // correspondant à ce même membre (même token ou même identité canonique : inversion, accents, alias...)
-      const { data: existingVotes } = await db
-        .from("poll_votes")
-        .select("id, voter_name, voter_token")
-        .eq("poll_id", poll_id);
-
-      if (existingVotes && existingVotes.length > 0) {
-        const idsToDelete = existingVotes
-          .filter((v) => {
-            if (voter_token && v.voter_token === voter_token) return true;
-            if (v.voter_name && getCanonicalVoterKey(v.voter_name) === canonicalKey) return true;
-            return false;
-          })
-          .map((v) => v.id);
-
-        if (idsToDelete.length > 0) {
-          await db.from("poll_votes").delete().in("id", idsToDelete);
-        }
-      }
-
-      // Insérer les nouveaux votes s'il y en a
-      if (selected_option_ids.length > 0) {
-        const rows = selected_option_ids.map((optId) => ({
-          id: crypto.randomUUID(),
-          poll_id,
-          option_id: optId,
-          voter_name: displayName,
-          voter_token,
-          created_at: now,
-        }));
-        await db.from("poll_votes").insert(rows);
-      }
-    }
-  } catch (err) {
-    console.error("[submitPollVote] Erreur Supabase :", err);
-  }
-
-  // 2. Synchroniser le fichier local
-  store.votes = store.votes.filter(
-    (v) =>
-      !(
-        v.poll_id === poll_id &&
-        ((voter_token && v.voter_token === voter_token) ||
-         (v.voter_name && getCanonicalVoterKey(v.voter_name) === canonicalKey))
-      )
+  if (!poll) throw new Error("Sondage introuvable.");
+  assertVoteAllowed(
+    poll,
+    optionIds,
+    store.options.filter((o) => o.poll_id === poll_id).map((o) => o.id),
+    store.votes.filter((v) => v.poll_id === poll_id && sameName(v)),
+    voter_token,
+    isAdmin
   );
-
-  for (const optId of selected_option_ids) {
-    store.votes.push({
-      id: crypto.randomUUID(),
-      poll_id,
-      option_id: optId,
-      voter_name: displayName,
-      voter_token,
-      created_at: now,
-    });
-  }
-
+  store.votes = store.votes.filter(
+    (v) => !(v.poll_id === poll_id && (v.voter_token === voter_token || sameName(v)))
+  );
+  store.votes.push(...rows.map((r) => ({ id: crypto.randomUUID(), ...r })));
   writeLocalStore(store);
-
-  return { ok: true, message: "Vote enregistré avec succès !" };
+  return ok;
 }
 
 /**
- * Supprime le vote d'un utilisateur pour un sondage donné.
- * Supprime tous les votes associés au token du navigateur OU au nom canonique du votant.
+ * Supprime le vote du navigateur qui porte ce jeton, et lui seul.
  */
 export async function deletePollVote({
   poll_id,
-  voter_name,
   voter_token,
 }: {
   poll_id: string;
-  voter_name?: string;
-  voter_token?: string;
+  voter_token: string;
 }): Promise<{ ok: boolean; message: string }> {
-  if (!voter_name && !voter_token) {
-    throw new Error("Identifiant de votant manquant.");
+  if (!voter_token) {
+    throw new Error("Jeton de vote manquant.");
+  }
+  const closed = "Ce sondage est clôturé, votre vote ne peut plus être supprimé.";
+  const ok = { ok: true, message: "Votre vote a bien été supprimé." };
+
+  const db = getDbClient();
+  if (db) {
+    if ((await getVoteRules(db, poll_id)).is_closed) throw new Error(closed);
+    const { error } = await db
+      .from("poll_votes")
+      .delete()
+      .eq("poll_id", poll_id)
+      .eq("voter_token", voter_token);
+    if (error) throw new Error("Ton vote n'a pas pu être supprimé, réessaie dans un instant.");
+    return ok;
   }
 
-  // Vérifier le sondage
   const store = readLocalStore();
-  const poll = store.polls.find((p) => p.id === poll_id);
-  if (poll && poll.is_closed) {
-    throw new Error("Ce sondage est clôturé, votre vote ne peut plus être supprimé.");
-  }
-
-  const canonicalKey = voter_name ? getCanonicalVoterKey(voter_name) : null;
-
-  // 1. Supabase
-  try {
-    const db = getDbClient();
-    if (db) {
-      const { data: existingVotes } = await db
-        .from("poll_votes")
-        .select("id, voter_name, voter_token")
-        .eq("poll_id", poll_id);
-
-      if (existingVotes && existingVotes.length > 0) {
-        const idsToDelete = existingVotes
-          .filter((v) => {
-            if (voter_token && v.voter_token === voter_token) return true;
-            if (canonicalKey && v.voter_name && getCanonicalVoterKey(v.voter_name) === canonicalKey) return true;
-            return false;
-          })
-          .map((v) => v.id);
-
-        if (idsToDelete.length > 0) {
-          await db.from("poll_votes").delete().in("id", idsToDelete);
-        }
-      }
-    }
-  } catch (err) {
-    console.error("[deletePollVote] Erreur Supabase :", err);
-  }
-
-  // 2. Synchroniser le fichier local
-  store.votes = store.votes.filter(
-    (v) =>
-      !(
-        v.poll_id === poll_id &&
-        ((voter_token && v.voter_token === voter_token) ||
-         (canonicalKey && v.voter_name && getCanonicalVoterKey(v.voter_name) === canonicalKey))
-      )
-  );
-
+  if (store.polls.find((p) => p.id === poll_id)?.is_closed) throw new Error(closed);
+  store.votes = store.votes.filter((v) => !(v.poll_id === poll_id && v.voter_token === voter_token));
   writeLocalStore(store);
-
-  return { ok: true, message: "Votre vote a bien été supprimé." };
+  return ok;
 }
 
 /**
@@ -645,6 +647,8 @@ export async function updatePoll({
   if (cleanOptions.length < 1) {
     throw new Error("Un sondage doit comporter au moins 1 option.");
   }
+
+  image_url = await storeImage(image_url);
 
   let supabaseUpdated = false;
 

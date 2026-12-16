@@ -6,7 +6,7 @@ import { PollCard } from "./PollCard";
 import { CreatePollModal } from "./CreatePollModal";
 import { Icon } from "./Icons";
 import { useIsAdmin } from "@/lib/useIsAdmin";
-import { getOrCreateVoterToken, getInitialVoterName } from "@/lib/pollClient";
+import { getOrCreateVoterToken } from "@/lib/pollClient";
 
 export function PollsView() {
   const isAdmin = useIsAdmin();
@@ -18,10 +18,8 @@ export function PollsView() {
   const fetchPolls = useCallback(async () => {
     try {
       const token = getOrCreateVoterToken();
-      const voterName = getInitialVoterName();
       const params = new URLSearchParams();
       if (token) params.set("voter_token", token);
-      if (voterName) params.set("voter_name", voterName);
 
       const res = await fetch(`/api/polls?${params.toString()}`, { cache: "no-store" });
       const data = await res.json();

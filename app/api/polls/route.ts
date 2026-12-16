@@ -8,7 +8,6 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const voterToken = searchParams.get("voter_token") || undefined;
-    const voterName = searchParams.get("voter_name") || undefined;
 
     // Vérifier si l'utilisateur appelant est admin connecté
     let isAdmin = false;
@@ -19,7 +18,7 @@ export async function GET(request: Request) {
       isAdmin = false;
     }
 
-    const polls = await getAllPolls(isAdmin, voterToken, voterName);
+    const polls = await getAllPolls(isAdmin, voterToken);
 
     return NextResponse.json({
       ok: true,
