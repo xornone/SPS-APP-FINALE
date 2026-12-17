@@ -246,6 +246,57 @@ export interface StravaResourceMetadata {
   distanceKm: number;
   elevationGainM: number;
   name?: string;
+  /** Segments Strava traverses (SummarySegment brut), pour nommer les vraies montees. */
+  segments?: any[];
+}
+
+/** Montee nommee issue d'un segment Strava, envoyee au formulaire. */
+export interface StravaClimb {
+  name: string;
+  distanceKm: number;
+  avgGradePct: number;
+  /** Categorie Strava : 0 = non classee, 1 = cat. 4 ... 4 = cat. 1, 5 = HC. */
+  climbCategory: number;
+  athleteCount: number | null;
+  start: [number, number];
+  end: [number, number];
+}
+
+const MAX_SEGMENT_DETAILS = 10; // 1 appel API par segment : limite Strava 100 lectures / 15 min
+
+/** Garde les segments velo qui montent vraiment, puis lit leur popularite
+ * (athlete_count n'existe que dans le detail du segment). */
+export async function fetchStravaClimbs(accessToken: string, segments: any[]): Promise<StravaClimb[]> {
+  const seen = new Set<string>();
+  const candidates = segments
+    .filter((s) => s && s.activity_type === "Ride" && s.start_latlng?.length === 2 && s.end_latlng?.length === 2)
+    .filter((s) => (s.climb_category ?? 0) >= 1 || ((s.average_grade ?? 0) >= 4 && (s.distance ?? 0) >= 400))
+    .filter((s) => !seen.has(String(s.id)) && seen.add(String(s.id)))
+    .sort((a, b) => b.distance * b.average_grade - a.distance * a.average_grade)
+    .slice(0, MAX_SEGMENT_DETAILS);
+
+  return Promise.all(
+    candidates.map(async (s): Promise<StravaClimb> => {
+      let athleteCount: number | null = null;
+      try {
+        const res = await fetch(`https://www.strava.com/api/v3/segments/${s.id}`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        if (res.ok) athleteCount = (await res.json()).athlete_count ?? null;
+      } catch {
+        // popularite inconnue : le segment reste utilisable
+      }
+      return {
+        name: String(s.name || "").trim(),
+        distanceKm: (s.distance || 0) / 1000,
+        avgGradePct: s.average_grade || 0,
+        climbCategory: s.climb_category ?? 0,
+        athleteCount,
+        start: s.start_latlng,
+        end: s.end_latlng,
+      };
+    })
+  );
 }
 
 /** Récupère les métadonnées officielles d'une route Strava (distance et D+ calculé
@@ -262,12 +313,13 @@ export async function fetchStravaRouteMetadata(accessToken: string, routeId: str
     distanceKm: Math.round((data.distance || 0) / 100) / 10,
     elevationGainM: Math.round(data.elevation_gain || 0),
     name: data.name,
+    segments: Array.isArray(data.segments) ? data.segments : [],
   };
 }
 
 /** Récupère les métadonnées officielles d'une activité Strava (distance et D+ officiel). */
 export async function fetchStravaActivityMetadata(accessToken: string, activityId: string): Promise<StravaResourceMetadata> {
-  const res = await fetch(`https://www.strava.com/api/v3/activities/${activityId}`, {
+  const res = await fetch(`https://www.strava.com/api/v3/activities/${activityId}?include_all_efforts=true`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
@@ -278,6 +330,7 @@ export async function fetchStravaActivityMetadata(accessToken: string, activityI
     distanceKm: Math.round((data.distance || 0) / 100) / 10,
     elevationGainM: Math.round(data.total_elevation_gain || 0),
     name: data.name,
+    segments: Array.isArray(data.segment_efforts) ? data.segment_efforts.map((e: any) => e.segment) : [],
   };
 }
 

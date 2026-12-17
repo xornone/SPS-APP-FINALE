@@ -1,5 +1,6 @@
 import { haversineKm } from "./gpx";
 import { fmtKm, fmtM } from "./format";
+import type { StravaClimb } from "./strava";
 
 /**
  * Analyse du profil altimetrique d'une trace GPX : detection des montees
@@ -14,6 +15,10 @@ export interface ClimbSegment {
   lengthKm: number;
   elevationGainM: number;
   avgGradientPct: number;
+  /** Renseignes quand la montee vient d'un segment Strava. */
+  name?: string;
+  climbCategory?: number;
+  athleteCount?: number | null;
 }
 
 interface ResampledProfile {
@@ -161,8 +166,63 @@ function fmtGradient(pct: number): string {
   return `${(Math.round(pct * 10) / 10).toString().replace(".", ",")}%`;
 }
 
+const CATEGORY_LABELS = ["", "cat. 4", "cat. 3", "cat. 2", "cat. 1", "HC"];
+const MIN_POPULAR_ATHLETES = 100; // en dessous, segment confidentiel : garde seulement s'il est classe
+const MAX_OFF_ROUTE_KM = 0.3;
+
 function describeClimb(c: ClimbSegment): string {
-  return `${fmtKm(c.lengthKm)} à ${fmtGradient(c.avgGradientPct)} de moyenne (vers le km ${Math.round(c.startKm)})`;
+  const base = `${fmtKm(c.lengthKm)} à ${fmtGradient(c.avgGradientPct)} de moyenne`;
+  if (!c.name) return `${base} (vers le km ${Math.round(c.startKm)})`;
+  const details = [base, CATEGORY_LABELS[c.climbCategory ?? 0], `vers le km ${Math.round(c.startKm)}`];
+  if (c.athleteCount) details.push(`${c.athleteCount.toLocaleString("fr-FR")} cyclistes sur Strava`);
+  return `${c.name} (${details.filter(Boolean).join(", ")})`;
+}
+
+/**
+ * Place les segments Strava sur la trace et ne garde que les vraies
+ * difficultes : montee classee par Strava, ou pente >= 4 % et segment
+ * populaire. Quand plusieurs segments couvrent la meme montee (tres courant :
+ * "Cote X", "Cote X complete", "Cote X sprint"), garde le plus populaire.
+ */
+export function matchStravaClimbs(points: [number, number][], stravaClimbs: StravaClimb[]): ClimbSegment[] {
+  if (points.length < 2) return [];
+  const cum: number[] = [0];
+  for (let i = 1; i < points.length; i++) {
+    cum.push(cum[i - 1] + haversineKm(points[i - 1][0], points[i - 1][1], points[i][0], points[i][1]));
+  }
+  const nearest = (p: [number, number], from: number) => {
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = from; i < points.length; i++) {
+      const d = haversineKm(p[0], p[1], points[i][0], points[i][1]);
+      if (d < bestD) [best, bestD] = [i, d];
+    }
+    return bestD <= MAX_OFF_ROUTE_KM ? best : -1;
+  };
+
+  const placed: ClimbSegment[] = [];
+  const ranked = stravaClimbs
+    .filter((c) => c.climbCategory >= 1 || (c.avgGradePct >= 4 && (c.athleteCount ?? 0) >= MIN_POPULAR_ATHLETES))
+    .sort((a, b) => b.climbCategory - a.climbCategory || (b.athleteCount ?? 0) - (a.athleteCount ?? 0));
+  for (const c of ranked) {
+    const startIdx = nearest(c.start, 0);
+    const endIdx = startIdx < 0 ? -1 : nearest(c.end, startIdx + 1);
+    if (endIdx < 0) continue;
+    const startKm = cum[startIdx];
+    const endKm = cum[endIdx];
+    const overlaps = placed.some((p) => startKm < p.startKm + p.lengthKm && endKm > p.startKm);
+    if (overlaps) continue;
+    placed.push({
+      startKm,
+      lengthKm: c.distanceKm,
+      elevationGainM: (c.distanceKm * 1000 * c.avgGradePct) / 100,
+      avgGradientPct: c.avgGradePct,
+      name: c.name || undefined,
+      climbCategory: c.climbCategory,
+      athleteCount: c.athleteCount,
+    });
+  }
+  return placed;
 }
 
 /**
@@ -226,10 +286,14 @@ export interface RideProfileInput {
  * etre placee dans le champ description du formulaire, pas comme un texte
  * final : l'admin la complete ensuite (lieu de rendez-vous, consignes...).
  */
-export function describeRideProfile(parsed: RideProfileInput): string {
+export function describeRideProfile(parsed: RideProfileInput, stravaClimbs: StravaClimb[] = []): string {
   const intro = `Parcours de ${fmtKm(parsed.distanceKm)} avec ${fmtM(parsed.elevationGainM)} de dénivelé positif.`;
 
-  if (!parsed.hasRealElevation) {
+  // Les segments Strava nomment les montees que les cyclistes connaissent
+  // vraiment ; sans eux (GPX manuel, Strava indisponible), analyse du GPX seul.
+  const fromStrava = matchStravaClimbs(parsed.points, stravaClimbs);
+
+  if (!parsed.hasRealElevation && !fromStrava.length) {
     // Le GPX ne contient pas d'altitude reelle : le denivele affiche est deja
     // une estimation, impossible d'en tirer une analyse fiable du relief
     // (la difficulte ci-dessous n'en tient donc pas compte non plus).
@@ -237,7 +301,7 @@ export function describeRideProfile(parsed: RideProfileInput): string {
     return `${difficulty} ${intro}`;
   }
 
-  const climbs = detectClimbs(parsed.points, parsed.elevations).sort(
+  const climbs = (fromStrava.length ? fromStrava : detectClimbs(parsed.points, parsed.elevations)).sort(
     (a, b) => b.elevationGainM - a.elevationGainM
   );
   const difficulty = describeDifficulty(parsed.distanceKm, parsed.elevationGainM, climbs);

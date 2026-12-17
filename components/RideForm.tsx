@@ -250,7 +250,9 @@ export function RideForm({
       if (data.name && !title) {
         setTitle(data.name);
       }
-      setDescription((prev) => prependGenerated(prev, describeRideProfile(parsed)));
+      setDescription((prev) =>
+        prependGenerated(prev, describeRideProfile({ ...parsed, distanceKm: officialDistance, elevationGainM: officialElevation }, data.climbs ?? []))
+      );
       fillPlaceUrlFromGpxStart(parsed);
     } catch (err: any) {
       setStravaImportError(err?.message || "Import Strava impossible.");

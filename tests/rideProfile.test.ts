@@ -211,3 +211,46 @@ describe("estimateDifficulty", () => {
     expect((score * 2) % 1).toBe(0);
   });
 });
+
+describe("segments Strava", () => {
+  // Trace plate de 20 km : seuls les segments Strava peuvent créer des montées.
+  const track = buildTrack([[0, 100], [20, 100]]);
+  const at = (km: number) => track.points[Math.round((km * 1000) / 25)];
+  const seg = (over: Partial<import("@/lib/strava").StravaClimb>) => ({
+    name: "Côte",
+    distanceKm: 2,
+    avgGradePct: 6,
+    climbCategory: 1,
+    athleteCount: 500,
+    start: at(5),
+    end: at(7),
+    ...over,
+  });
+  const input = { ...track, elevationGainM: 300, hasRealElevation: false };
+
+  it("nomme les vraies montées et ignore les segments plats ou confidentiels", () => {
+    const text = describeRideProfile(input, [
+      seg({ name: "Côte de Fontmort", athleteCount: 3200 }),
+      seg({ name: "Sprint du village", climbCategory: 0, avgGradePct: 1, start: at(10), end: at(11) }),
+      seg({ name: "Raidard perso", climbCategory: 0, athleteCount: 12, start: at(12), end: at(13) }),
+    ]);
+    expect(text).toContain("Côte de Fontmort (2 km à 6% de moyenne, cat. 4, vers le km 5, 3");
+    expect(text).not.toContain("Sprint du village");
+    expect(text).not.toContain("Raidard perso");
+  });
+
+  it("garde un seul segment par montée (le mieux classé) et ignore ceux hors trace", () => {
+    const text = describeRideProfile(input, [
+      seg({ name: "Montée complète", climbCategory: 2, athleteCount: 800 }),
+      seg({ name: "Montée dernier km", start: at(6), end: at(7), athleteCount: 5000 }),
+      seg({ name: "Ailleurs", start: [44.5, 4.5], end: [44.51, 4.5] }),
+    ]);
+    expect(text).toContain("Une montée à négocier : Montée complète");
+    expect(text).not.toContain("Montée dernier km");
+    expect(text).not.toContain("Ailleurs");
+  });
+
+  it("sans segment retenu, retombe sur l'analyse du GPX", () => {
+    expect(describeRideProfile(input, [])).toBe(describeRideProfile(input));
+  });
+});

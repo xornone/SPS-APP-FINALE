@@ -5,6 +5,7 @@ import {
   extractStravaResource,
   fetchStravaActivityMetadata,
   fetchStravaActivityStreams,
+  fetchStravaClimbs,
   fetchStravaRouteGpx,
   fetchStravaRouteMetadata,
   getValidAccessToken,
@@ -36,6 +37,7 @@ export async function POST(request: Request) {
     let distanceKm: number | undefined;
     let elevationGainM: number | undefined;
     let name: string | undefined;
+    let segments: any[] = [];
 
     if (resource.type === "route") {
       const [gpx, meta] = await Promise.all([
@@ -50,6 +52,7 @@ export async function POST(request: Request) {
         distanceKm = meta.distanceKm;
         elevationGainM = meta.elevationGainM;
         name = meta.name;
+        segments = meta.segments ?? [];
       }
     } else {
       const [streams, meta] = await Promise.all([
@@ -67,11 +70,20 @@ export async function POST(request: Request) {
         distanceKm = meta.distanceKm;
         elevationGainM = meta.elevationGainM;
         name = meta.name;
+        segments = meta.segments ?? [];
       }
     }
 
+    // Bonus : si Strava refuse (quota...), l'import reste valide et le texte
+    // retombe sur l'analyse du GPX seul.
+    const climbs = await fetchStravaClimbs(accessToken, segments).catch((err) => {
+      console.warn("Could not fetch Strava segments:", err);
+      return [];
+    });
+
     return NextResponse.json({
       ok: true,
+      climbs,
       gpxText,
       stravaId: resource.id,
       distanceKm,
