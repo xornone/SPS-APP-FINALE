@@ -14,6 +14,9 @@ export interface RideWeatherHour {
   windSpeedKmh: number;
   windDirectionDeg: number;
   weatherCode: number;
+  apparentTemperatureC?: number; // ressenti (vent + humidité), sans la vitesse du vélo
+  precipitationMm?: number; // cumul de l'heure précédente
+  windGustsKmh?: number;
 }
 
 export interface RideWeatherParams {
@@ -179,9 +182,9 @@ export function interpolateWeatherAtProgress(
     low.precipitationProbability + (high.precipitationProbability - low.precipitationProbability) * frac
   );
   const windSpeedKmh = Math.round(low.windSpeedKmh + (high.windSpeedKmh - low.windSpeedKmh) * frac);
-  const windDirectionDeg = Math.round(
-    low.windDirectionDeg + (high.windDirectionDeg - low.windDirectionDeg) * frac
-  );
+  // Plus court chemin sur le cadran : de 350° à 10° on passe par le Nord, pas par le Sud
+  const dirDelta = ((high.windDirectionDeg - low.windDirectionDeg + 540) % 360) - 180;
+  const windDirectionDeg = Math.round((low.windDirectionDeg + dirDelta * frac + 360) % 360);
   const weatherCode = frac < 0.5 ? low.weatherCode : high.weatherCode;
   const slotIndex = frac < 0.5 ? idxLow : idxHigh;
 
@@ -213,7 +216,8 @@ function codeSeverity(code: number): number {
  * Calcule une note sur 10 de bien-séance cycliste adaptée à l'ensemble du créneau.
  */
 export function computeSuitabilityScore(
-  slots: RideWeatherHour[]
+  slots: RideWeatherHour[],
+  opts?: { rainBeforeMm?: number }
 ): {
   score: number;
   label: string;
@@ -235,6 +239,17 @@ export function computeSuitabilityScore(
   const tempMax = Math.max(...slots.map((x) => x.temperatureC));
   const maxPrecip = Math.max(...slots.map((x) => x.precipitationProbability));
   const maxWind = Math.max(...slots.map((x) => x.windSpeedKmh));
+  const maxGust = Math.max(0, ...slots.map((x) => x.windGustsKmh ?? 0));
+  const totalMm = Math.round(slots.reduce((s, x) => s + (x.precipitationMm ?? 0), 0) * 10) / 10;
+  const feelsMin = Math.min(...slots.map((x) => x.apparentTemperatureC ?? x.temperatureC));
+  const rainBeforeMm = opts?.rainBeforeMm ?? 0;
+  const hasCode = (codes: number[]) => slots.some((x) => codes.includes(x.weatherCode));
+  const isRain = hasCode([51, 53, 55, 61, 63, 65, 80, 81, 82]);
+  const isFreezing = hasCode([56, 57, 66, 67]); // bruine / pluie verglaçante
+  const isSnow = hasCode([71, 73, 75, 77, 85, 86]);
+  const isStorm = hasCode([95, 96, 99]);
+  const isFog = hasCode([45, 48]);
+  const isWindChill = feelsMin <= tempMin - 3 && feelsMin < 10;
 
   // 1. Température minimale au départ & fraîcheur (effet windchill à vélo à 30 km/h)
   if (tempMin < 0) {
@@ -271,13 +286,18 @@ export function computeSuitabilityScore(
     score -= 0.6; // chaleur modérée
   }
 
-  // 2. Pluie / Précipitations
-  if (maxPrecip > 10) {
-    if (maxPrecip <= 25) score -= 0.8;
-    else if (maxPrecip <= 45) score -= 2.0;
-    else if (maxPrecip <= 70) score -= 3.8;
-    else score -= 5.5;
-  }
+  // 1d. Ressenti nettement plus froid que la température (vent, humidité)
+  if (isWindChill) score -= 0.5;
+
+  // 2. Pluie : le pire entre la probabilité et la quantité prévue (chaque pénalité croît avec le risque)
+  const probPenalty =
+    maxPrecip <= 10 ? 0 : maxPrecip <= 25 ? 0.8 : maxPrecip <= 45 ? 2.0 : maxPrecip <= 70 ? 3.8 : 5.5;
+  const mmPenalty =
+    totalMm < 0.2 ? 0 : totalMm < 1 ? 1.5 : totalMm < 3 ? 3.0 : totalMm < 6 ? 4.5 : 5.5;
+  score -= Math.max(probPenalty, mmPenalty);
+  if (isRain || isFreezing || isSnow) score -= 1.5; // précipitation explicitement annoncée par le modèle
+  const isWetRoads = rainBeforeMm >= 0.5 && totalMm < 0.2;
+  if (isWetRoads) score -= 0.8;
 
   // 3. Vent
   if (maxWind > 15) {
@@ -287,23 +307,30 @@ export function computeSuitabilityScore(
     else score -= 4.5;
   }
 
+  // 3b. Rafales : déstabilisent le peloton même quand le vent moyen reste modéré
+  if (maxGust >= 65) score -= 3.0;
+  else if (maxGust >= 55) score -= 2.0;
+  else if (maxGust >= 45) score -= 1.0;
+
   // 4. Phénomènes météo particuliers (codes Open-Meteo)
-  const isRain = slots.some((x) => [51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82].includes(x.weatherCode));
-  if (isRain && maxPrecip < 40) score -= 1.5;
-  const isStorm = slots.some((x) => [95, 96, 99].includes(x.weatherCode));
   if (isStorm) score -= 4.0;
-  const isFog = slots.some((x) => x.weatherCode === 45 || x.weatherCode === 48);
   if (isFog) score -= 0.6;
 
-  // Bonus météo parfaite : départ doux (>= 13°C), journée tempérée (<= 27°C), sec et vent calme
-  if (maxPrecip === 0 && maxWind <= 15 && tempMin >= 13 && tempMax <= 27 && avgTemp >= 16 && avgTemp <= 25) {
+  // Bonus météo parfaite : départ doux (>= 13°C), journée tempérée (<= 27°C), sec, vent calme, ni brouillard ni rafales
+  if (
+    maxPrecip === 0 && totalMm < 0.2 && !isRain && !isFog && !isWetRoads &&
+    maxWind <= 15 && maxGust < 40 &&
+    tempMin >= 13 && tempMax <= 27 && avgTemp >= 16 && avgTemp <= 25
+  ) {
     score = 10.0;
   }
 
   // Détection des seuils critiques d'annulation
-  const isCancellationFort = isStorm || maxPrecip >= 80 || maxWind >= 55;
+  const isIcyRisk = tempMin <= 1 && (maxPrecip >= 40 || totalMm >= 0.2);
+  const isCancellationFort =
+    isStorm || isFreezing || isSnow || maxPrecip >= 80 || totalMm >= 8 || maxWind >= 55 || maxGust >= 70;
   const isCancellationEleve =
-    !isCancellationFort && (maxPrecip >= 60 || (isRain && maxPrecip >= 45) || maxWind >= 45);
+    !isCancellationFort && (maxPrecip >= 60 || totalMm >= 3 || maxWind >= 45 || maxGust >= 55 || isIcyRisk);
 
   if (isCancellationFort) {
     score = Math.min(score, 3.5);
@@ -328,6 +355,11 @@ export function computeSuitabilityScore(
   else if (tempMax >= 34) {
     label = "Très chaud / Canicule";
     badgeColor = score >= 5.0 ? "orange" : "rose";
+  }
+  // Une note basse ne doit jamais être habillée d'un libellé rassurant ("Frais au départ" en bleu à 3.9)
+  else if (score < 5.0) {
+    label = score >= 3.5 ? "Conditions délicates" : "Sortie rude / défavorable";
+    badgeColor = score >= 3.5 ? "orange" : "rose";
   } else if (tempMax >= 30) {
     label = "Chaud";
     badgeColor = "amber";
@@ -339,7 +371,7 @@ export function computeSuitabilityScore(
     badgeColor = score >= 8.0 ? "green" : "blue";
   }
   // Priorité 3 : qualification générale (température agréable entre 11°C et 29°C)
-  else if (score >= 9.0 && tempMin >= 13 && tempMax <= 27) {
+  else if (score >= 9.0 && tempMin >= 13 && tempMax <= 27 && !isFog) {
     label = "Conditions idéales";
     badgeColor = "emerald";
   } else if (score >= 8.0) {
@@ -348,41 +380,47 @@ export function computeSuitabilityScore(
   } else if (score >= 6.8) {
     label = "Bonnes conditions";
     badgeColor = "blue";
-  } else if (score >= 5.0) {
+  } else {
     label = "Conditions mitigées";
     badgeColor = "amber";
-  } else if (score >= 3.5) {
-    label = "Conditions délicates";
-    badgeColor = "orange";
-  } else {
-    label = "Sortie rude / défavorable";
-    badgeColor = "rose";
   }
 
   // Phrase de synthèse pour guider le cycliste
   const parts: string[] = [];
 
   // Alerte prioritaire d'annulation si pluie critique ou vent violent
+  const rainDetail = totalMm >= 0.2 ? `${maxPrecip}%, ${totalMm} mm` : `${maxPrecip}%`;
   if (isStorm) {
     parts.push("Orage prévu · Risque d'annulation fort");
-  } else if (maxPrecip >= 80) {
-    parts.push(`Pluie quasi certaine (${maxPrecip}%) · Risque d'annulation fort`);
-  } else if (maxPrecip >= 60 || (isRain && maxPrecip >= 45)) {
-    parts.push(`Pluie probable (${maxPrecip}%) · Risque d'annulation élevé`);
+  } else if (isFreezing) {
+    parts.push("Pluie verglaçante prévue · Risque d'annulation fort");
+  } else if (isSnow) {
+    parts.push("Neige prévue · Risque d'annulation fort");
+  } else if (maxPrecip >= 80 || totalMm >= 8) {
+    parts.push(`Pluie quasi certaine (${rainDetail}) · Risque d'annulation fort`);
+  } else if (maxPrecip >= 60 || totalMm >= 3) {
+    parts.push(`Pluie probable (${rainDetail}) · Risque d'annulation élevé`);
+  } else if (isIcyRisk) {
+    parts.push(`Risque de verglas (${tempMin}° et pluie) · Risque d'annulation élevé`);
   }
 
   if (maxWind >= 55) {
     parts.push(`Vent tempétueux (${maxWind} km/h) · Risque d'annulation fort`);
+  } else if (maxGust >= 70) {
+    parts.push(`Rafales violentes (${maxGust} km/h) · Risque d'annulation fort`);
   } else if (maxWind >= 45) {
     parts.push(`Vent très fort (${maxWind} km/h) · Risque d'annulation élevé`);
+  } else if (maxGust >= 55) {
+    parts.push(`Rafales fortes (${maxGust} km/h) · Risque d'annulation élevé`);
   }
 
+  const feels = isWindChill ? `, ressenti ${feelsMin}°` : "";
   if (tempMin < 11 && tempMax >= 15) {
-    parts.push(`Fraîcheur au départ (${tempMin}°), douceur à l'arrivée (${tempMax}°)`);
+    parts.push(`Fraîcheur au départ (${tempMin}°${feels}), jusqu'à ${tempMax}°`);
   } else if (tempMin < 5) {
-    parts.push(`Froid au départ (${tempMin}°)`);
+    parts.push(`Froid au départ (${tempMin}°${feels})`);
   } else if (tempMin < 11) {
-    parts.push(`Frais au départ (${tempMin}°)`);
+    parts.push(`Frais au départ (${tempMin}°${feels})`);
   } else if (tempMax >= 34) {
     parts.push(`Très forte chaleur / Canicule (${tempMax}°)`);
   } else if (tempMax >= 30) {
@@ -393,20 +431,21 @@ export function computeSuitabilityScore(
     parts.push(`Chaleur modérée (${tempMin}° à ${tempMax}°)`);
   }
 
-  if (maxPrecip === 0) {
-    parts.push("zéro pluie");
-  } else if (maxPrecip <= 25) {
-    parts.push(`faible risque pluie (${maxPrecip}%)`);
-  } else if (!parts.some((p) => p.includes("Pluie") || p.includes("Orage"))) {
-    parts.push(`risque de pluie (${maxPrecip}%)`);
+  const rainAlready = parts.some((p) => /Pluie|Orage|Neige|verglas/i.test(p));
+  if (maxPrecip === 0 && totalMm < 0.2) {
+    parts.push(isWetRoads ? "sec pendant la sortie" : "zéro pluie");
+  } else if (!rainAlready) {
+    parts.push(maxPrecip <= 25 && totalMm < 1 ? `faible risque pluie (${rainDetail})` : `risque de pluie (${rainDetail})`);
   }
+  if (isWetRoads) parts.push("routes mouillées au départ");
 
-  if (maxWind <= 12) {
+  const gust = maxGust >= 45 && maxGust < 55 ? `, rafales ${maxGust} km/h` : "";
+  if (maxWind <= 12 && !gust) {
     parts.push("vent très calme");
   } else if (maxWind <= 25) {
-    parts.push(`vent modéré (${maxWind} km/h)`);
-  } else if (!parts.some((p) => p.includes("Vent"))) {
-    parts.push(`vent soutenu (${maxWind} km/h)`);
+    parts.push(`vent modéré (${maxWind} km/h${gust})`);
+  } else if (!parts.some((p) => /Vent|Rafales/.test(p))) {
+    parts.push(`vent soutenu (${maxWind} km/h${gust})`);
   }
 
   const summary = parts.join(" · ");
@@ -486,7 +525,7 @@ export async function fetchRideWeather(
 
     const url =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
-      `&hourly=temperature_2m,precipitation_probability,weathercode,windspeed_10m,winddirection_10m` +
+      `&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weathercode,windspeed_10m,wind_gusts_10m,winddirection_10m` +
       `&timezone=Europe%2FParis&start_date=${dateISO}&end_date=${dateISO}`;
     const res = await fetch(url, { next: { revalidate: 1800 } });
     if (!res.ok) return null;
@@ -494,24 +533,35 @@ export async function fetchRideWeather(
     const times: string[] = data?.hourly?.time || [];
 
     // Récupérer tous les créneaux horaires entre le départ et l'arrivée
+    const hourly = data.hourly;
+    const opt = (v: number | null | undefined) => (v == null ? undefined : Math.round(v));
+    const indexOfHour = (h: number) => times.indexOf(`${dateISO}T${String(h).padStart(2, "0")}:00`);
+
     const hourlySlots: RideWeatherHour[] = [];
     for (let h = startHour; h <= Math.max(startHour, endHour); h++) {
-      const target = `${dateISO}T${String(h).padStart(2, "0")}:00`;
-      const idx = times.indexOf(target);
-      if (idx !== -1) {
-        hourlySlots.push({
-          time: `${String(h).padStart(2, "0")}:00`,
-          hour: h,
-          temperatureC: Math.round(data.hourly.temperature_2m[idx]),
-          precipitationProbability: Math.round(data.hourly.precipitation_probability[idx]),
-          windSpeedKmh: Math.round(data.hourly.windspeed_10m[idx]),
-          windDirectionDeg: Math.round(data.hourly.winddirection_10m[idx]),
-          weatherCode: data.hourly.weathercode[idx],
-        });
-      }
+      const idx = indexOfHour(h);
+      if (idx === -1 || hourly.temperature_2m[idx] == null) continue;
+      hourlySlots.push({
+        time: `${String(h).padStart(2, "0")}:00`,
+        hour: h,
+        temperatureC: Math.round(hourly.temperature_2m[idx]),
+        // shortcut: Open-Meteo ne donne plus la probabilité au-delà de ~14 jours ; la note s'appuie alors sur les mm.
+        precipitationProbability: Math.round(hourly.precipitation_probability[idx] ?? 0),
+        windSpeedKmh: Math.round(hourly.windspeed_10m[idx]),
+        windDirectionDeg: Math.round(hourly.winddirection_10m[idx]),
+        weatherCode: hourly.weathercode[idx],
+        apparentTemperatureC: opt(hourly.apparent_temperature?.[idx]),
+        precipitationMm: hourly.precipitation?.[idx] ?? undefined,
+        windGustsKmh: opt(hourly.wind_gusts_10m?.[idx]),
+      });
     }
 
     if (hourlySlots.length === 0) return null;
+
+    // Pluie des 2 heures avant le départ : routes encore mouillées
+    const rainBeforeMm = [startHour - 1, startHour - 2]
+      .map(indexOfHour)
+      .reduce((s, i) => s + (i === -1 ? 0 : hourly.precipitation?.[i] ?? 0), 0);
 
     // Créneau de départ
     const startSlot = hourlySlots[0];
@@ -540,7 +590,7 @@ export async function fetchRideWeather(
     }
 
     // Calcul de la note de bien-séance sur 10
-    const suitability = computeSuitabilityScore(hourlySlots);
+    const suitability = computeSuitabilityScore(hourlySlots, { rainBeforeMm });
 
     return {
       temperatureC: startSlot.temperatureC,

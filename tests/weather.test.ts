@@ -291,3 +291,84 @@ describe("weatherCodeInfo and getWeatherEmoji", () => {
     expect(getWeatherEmoji({ weatherCode: 63, maxWindSpeedKmh: 50 })).toBe("🌧️");
   });
 });
+
+describe("computeSuitabilityScore — cohérence et nouveaux facteurs", () => {
+  const ride = (over: Partial<RideWeatherHour>, temps = [16, 17, 18]): RideWeatherHour[] =>
+    temps.map((t, i) => ({
+      hour: 9 + i, time: `0${9 + i}:00`, temperatureC: t, precipitationProbability: 0,
+      windSpeedKmh: 10, windDirectionDeg: 0, weatherCode: 1, ...over,
+    }));
+  const score = (s: RideWeatherHour[], o?: { rainBeforeMm?: number }) => computeSuitabilityScore(s, o);
+
+  it("ne remonte jamais quand le risque de pluie augmente", () => {
+    let prev = 11;
+    for (let p = 0; p <= 100; p++) {
+      const sc = score(ride({ precipitationProbability: p, weatherCode: p > 30 ? 61 : 1 })).score;
+      expect(sc).toBeLessThanOrEqual(prev);
+      prev = sc;
+    }
+  });
+
+  it("pénalise la quantité de pluie même si la probabilité manque", () => {
+    expect(score(ride({ precipitationMm: 0.4 })).score).toBeLessThan(9);
+    expect(score(ride({ precipitationMm: 1.2 })).label).toBe("Risque d'annulation : élevé");
+  });
+
+  it("garde un libellé cohérent avec une mauvaise note", () => {
+    const res = score(ride({ precipitationProbability: 40, windSpeedKmh: 30, weatherCode: 61 }, [9, 10, 11]));
+    expect(res.score).toBeLessThan(5);
+    expect(res.label).not.toBe("Frais au départ");
+    expect(res.badgeColor).toMatch(/orange|rose/);
+  });
+
+  it("classe neige et pluie verglaçante en risque d'annulation fort", () => {
+    expect(score(ride({ weatherCode: 73, precipitationProbability: 30 }, [1, 2, 3])).label).toBe("Risque d'annulation : fort");
+    const ice = score(ride({ weatherCode: 66, precipitationProbability: 30 }, [1, 2, 3]));
+    expect(ice.label).toBe("Risque d'annulation : fort");
+    expect(ice.summary).toMatch(/verglaçante/);
+  });
+
+  it("signale le risque de verglas autour de 0° avec de la pluie", () => {
+    expect(score(ride({ precipitationProbability: 50, weatherCode: 61 }, [0, 1, 1])).label).toBe("Risque d'annulation : élevé");
+  });
+
+  it("n'attribue pas 10 en cas de brouillard", () => {
+    expect(score(ride({ weatherCode: 45 })).score).toBeLessThan(10);
+  });
+
+  it("pénalise les rafales au-delà du vent moyen", () => {
+    const calm = score(ride({ windSpeedKmh: 28, windGustsKmh: 35 })).score;
+    const gusty = score(ride({ windSpeedKmh: 28, windGustsKmh: 60 }));
+    expect(gusty.score).toBeLessThan(calm);
+    expect(gusty.label).toBe("Risque d'annulation : élevé");
+    expect(gusty.summary).toMatch(/Rafales fortes \(60 km\/h\)/);
+  });
+
+  it("tient compte d'un ressenti nettement plus froid", () => {
+    const base = ride({}, [7, 8, 9]);
+    const chilly = base.map((s) => ({ ...s, apparentTemperatureC: s.temperatureC - 4 }));
+    expect(score(chilly).score).toBeLessThan(score(base).score);
+    expect(score(chilly).summary).toMatch(/ressenti 3°/);
+  });
+
+  it("signale les routes mouillées après une pluie avant le départ", () => {
+    const res = score(ride({}), { rainBeforeMm: 1 });
+    expect(res.score).toBeLessThan(10);
+    expect(res.summary).toMatch(/routes mouillées/);
+  });
+});
+
+describe("interpolateWeatherAtProgress — direction du vent", () => {
+  it("passe par le Nord entre 350° et 10°", () => {
+    const w: RideWeather = {
+      temperatureC: 10, precipitationProbability: 0, windSpeedKmh: 10, windDirectionDeg: 350, weatherCode: 0,
+      departureTime: "09:00", durationMinutes: 60,
+      hourlySlots: [
+        { hour: 9, time: "09:00", temperatureC: 10, precipitationProbability: 0, windSpeedKmh: 10, windDirectionDeg: 350, weatherCode: 0 },
+        { hour: 10, time: "10:00", temperatureC: 10, precipitationProbability: 0, windSpeedKmh: 10, windDirectionDeg: 10, weatherCode: 0 },
+      ],
+    };
+    expect(interpolateWeatherAtProgress(w, 0.5)?.windDirectionDeg).toBe(0);
+    expect(interpolateWeatherAtProgress(w, 0.25)?.windDirectionDeg).toBe(355);
+  });
+});
