@@ -109,6 +109,16 @@ export default async function RideDetailPage({ params }: { params: { id: string 
           <Icon name="chevL" size={18} />
         </Link>
         <div className="flex items-center gap-2">
+          {!past && (
+            <a
+              href={`/rides/${ride.id}/agenda`}
+              title="Ajouter à mon agenda"
+              aria-label="Ajouter à mon agenda"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-black/[0.08] bg-white text-neutral-900 shadow-xs transition hover:bg-neutral-100 active:scale-95 dark:border-white/10 dark:bg-[#130B22] dark:text-white"
+            >
+              <Icon name="calendar" size={17} />
+            </a>
+          )}
           {gpxUrl && (
             <a
               href={gpxUrl}
