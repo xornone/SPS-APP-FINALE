@@ -234,14 +234,15 @@ describe("segments Strava", () => {
       seg({ name: "Sprint du village", climbCategory: 0, avgGradePct: 1, start: at(10), end: at(11) }),
       seg({ name: "Raidard perso", climbCategory: 0, athleteCount: 12, start: at(12), end: at(13) }),
     ]);
-    expect(text).toContain("Côte de Fontmort (2 km à 6% de moyenne, cat. 4, vers le km 5, 3");
+    expect(text).toContain("Côte de Fontmort (2 km à 6% de moyenne, cat. 4, vers le km 5)");
+    expect(text).not.toContain("cyclistes");
     expect(text).not.toContain("Sprint du village");
     expect(text).not.toContain("Raidard perso");
   });
 
-  it("garde un seul segment par montée (le mieux classé) et ignore ceux hors trace", () => {
+  it("garde un seul segment par montée (le plus long) et ignore ceux hors trace", () => {
     const text = describeRideProfile(input, [
-      seg({ name: "Montée complète", climbCategory: 2, athleteCount: 800 }),
+      seg({ name: "Montée complète", climbCategory: 1, athleteCount: 800 }),
       seg({ name: "Montée dernier km", start: at(6), end: at(7), athleteCount: 5000 }),
       seg({ name: "Ailleurs", start: [44.5, 4.5], end: [44.51, 4.5] }),
     ]);

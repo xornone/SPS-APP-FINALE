@@ -174,7 +174,6 @@ function describeClimb(c: ClimbSegment): string {
   const base = `${fmtKm(c.lengthKm)} à ${fmtGradient(c.avgGradientPct)} de moyenne`;
   if (!c.name) return `${base} (vers le km ${Math.round(c.startKm)})`;
   const details = [base, CATEGORY_LABELS[c.climbCategory ?? 0], `vers le km ${Math.round(c.startKm)}`];
-  if (c.athleteCount) details.push(`${c.athleteCount.toLocaleString("fr-FR")} cyclistes sur Strava`);
   return `${c.name} (${details.filter(Boolean).join(", ")})`;
 }
 
@@ -182,7 +181,7 @@ function describeClimb(c: ClimbSegment): string {
  * Place les segments Strava sur la trace et ne garde que les vraies
  * difficultes : montee classee par Strava, ou pente >= 4 % et segment
  * populaire. Quand plusieurs segments couvrent la meme montee (tres courant :
- * "Cote X", "Cote X complete", "Cote X sprint"), garde le plus populaire.
+ * "Cote X", "Cote X complete", "Cote X sprint"), garde le plus long.
  */
 export function matchStravaClimbs(points: [number, number][], stravaClimbs: StravaClimb[]): ClimbSegment[] {
   if (points.length < 2) return [];
@@ -203,7 +202,7 @@ export function matchStravaClimbs(points: [number, number][], stravaClimbs: Stra
   const placed: ClimbSegment[] = [];
   const ranked = stravaClimbs
     .filter((c) => c.climbCategory >= 1 || (c.avgGradePct >= 4 && (c.athleteCount ?? 0) >= MIN_POPULAR_ATHLETES))
-    .sort((a, b) => b.climbCategory - a.climbCategory || (b.athleteCount ?? 0) - (a.athleteCount ?? 0));
+    .sort((a, b) => b.distanceKm - a.distanceKm);
   for (const c of ranked) {
     const startIdx = nearest(c.start, 0);
     const endIdx = startIdx < 0 ? -1 : nearest(c.end, startIdx + 1);

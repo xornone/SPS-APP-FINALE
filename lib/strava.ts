@@ -272,7 +272,7 @@ export async function fetchStravaClimbs(accessToken: string, segments: any[]): P
     .filter((s) => s && s.activity_type === "Ride" && s.start_latlng?.length === 2 && s.end_latlng?.length === 2)
     .filter((s) => (s.climb_category ?? 0) >= 1 || ((s.average_grade ?? 0) >= 4 && (s.distance ?? 0) >= 400))
     .filter((s) => !seen.has(String(s.id)) && seen.add(String(s.id)))
-    .sort((a, b) => b.distance * b.average_grade - a.distance * a.average_grade)
+    .sort((a, b) => b.distance - a.distance)
     .slice(0, MAX_SEGMENT_DETAILS);
 
   return Promise.all(
